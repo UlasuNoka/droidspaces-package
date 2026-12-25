@@ -37,7 +37,7 @@ readonly TUI_USER_CACHE_DIR="${DROIDSPACES_TUI_CACHE_DIR:-${XDG_CACHE_HOME:-${HO
 readonly TUI_USER_CONFIG_DIR="${DROIDSPACES_TUI_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/droidspaces-tui}"
 readonly COMPONENT_CACHE_TTL="${DROIDSPACES_TUI_CACHE_TTL:-900}"
 readonly INSTALLED_TUI_PATH="/usr/local/bin/droidspaces-tui"
-readonly TUI_RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-Goldzxcbug/droidspaces-package}"
+readonly TUI_RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-UlasuNoka/droidspaces-package}"
 readonly TUI_RELEASE_TAG="Gold-bug-tui"
 readonly TUI_BOOTSTRAP_NAME="install-tui.sh"
 readonly TUI_MANIFEST_NAME="Gold-bug-tui-manifest"
@@ -45,7 +45,6 @@ readonly TUI_GITHUB_API_URL="${DROIDSPACES_TUI_API_URL:-https://api.github.com}"
 readonly TUI_GITHUB_DOWNLOAD_BASE="${DROIDSPACES_TUI_GITHUB_BASE:-https://github.com/$TUI_RELEASE_REPOSITORY/releases/download}"
 readonly TUI_PROXY_DOWNLOAD_BASE="${DROIDSPACES_TUI_PROXY_BASE:-https://gh-proxy.com/https://github.com/$TUI_RELEASE_REPOSITORY/releases/download}"
 readonly TUI_CNB_DOWNLOAD_BASE="${DROIDSPACES_TUI_CNB_BASE:-https://cnb.cool/goldzxcbug/droidspaces-package/-/releases/download}"
-readonly LINUXMIRRORS_SCRIPT_URL="https://linuxmirrors.cn/main.sh"
 
 UI_LANG="en"
 DOWNLOAD_SOURCE=""
@@ -61,7 +60,6 @@ FORCE_COMPONENT_REFRESH=false
 UI_RESIZED=false
 UPDATE_WORK_DIR=""
 UPDATE_UPDATER_PATH=""
-MIRROR_WORK_DIR=""
 COMPONENT_VERSION_WORK_DIR=""
 COMPONENT_VERSION_DEADLINE=0
 COMPONENT_STATUS_CHANGED=false
@@ -299,6 +297,7 @@ desktop_profile_label() {
         kde) printf 'KDE' ;;
         kde-mobile) printf 'KDE mobile' ;;
         gnome) printf 'GNOME' ;;
+        phosh) printf 'Phosh' ;;
         niri) printf 'Niri' ;;
         hyprland) printf 'Hyprland' ;;
         mango) printf 'Mango' ;;
@@ -571,29 +570,6 @@ run_locked_system_tool() (
             ds_operation_phase cache || exit $?
             clean_cache_files "$1" || exit $?
             ;;
-        mirrors)
-            [[ $# == 2 && "$2" =~ ^[0-9a-f]{64}$ && -f "$1" && ! -L "$1" && -r "$1" ]] || exit 2
-            script_path="$1"; expected_sha="$2"
-            ds_operation_begin system-mirrors || exit $?
-            ds_operation_phase verify || exit $?
-            cp -- "$script_path" "$DS_OP_TRANSACTION/mirrors.sh" || exit $?
-            actual_sha="$(sha256sum "$DS_OP_TRANSACTION/mirrors.sh")" || exit $?
-            actual_sha="${actual_sha%% *}"
-            [[ "$actual_sha" == "$expected_sha" ]] || exit 1
-            bash -n "$DS_OP_TRANSACTION/mirrors.sh" || exit $?
-            # Save the known source configuration files before handing control
-            # to LinuxMirrors. Its own backups also remain available.
-            for path in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources \
-                /etc/apt/sources.list.d/ubuntu.sources /etc/pacman.conf /etc/pacman.d/mirrorlist; do
-                ds_operation_backup "$path" || exit $?
-            done
-            for path in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/yum.repos.d/*.repo; do
-                [[ -e "$path" || -L "$path" ]] || continue
-                ds_operation_backup "$path" || exit $?
-            done
-            ds_operation_phase configure || exit $?
-            bash "$DS_OP_TRANSACTION/mirrors.sh" || exit $?
-            ;;
         trim)
             [[ $# == 0 ]] || exit 2
             ds_operation_begin storage-trim || exit $?
@@ -647,13 +623,6 @@ clean_cache_files() {
             find "$HANGOVER_CACHE_DIR" -mindepth 1 -delete
             ;;
     esac
-}
-
-cleanup_mirror_files() {
-    if [[ -n "$MIRROR_WORK_DIR" && -d "$MIRROR_WORK_DIR" ]]; then
-        rm -rf -- "$MIRROR_WORK_DIR"
-    fi
-    MIRROR_WORK_DIR=""
 }
 
 # Display widths are terminal cells, rather than UTF-8 byte counts. Keep the
@@ -2292,11 +2261,20 @@ draw_main_menu_content() {
     ui_action_pair S "$(msg '软件源设置' 'Source settings')" C "$(msg '清理下载缓存' 'Clean download cache')"
     ui_action_pair R "$(msg '回收镜像空间' 'Reclaim image space')" U "$(msg '检查与安装更新' 'Check & install updates')"
     ui_action_pair F "$(msg '刷新组件状态' 'Refresh component status')" A "$(msg '关于与支持范围' 'About & support')"
-    if [[ "$DISPLAY_BACKEND" != zygone-wayland && "$ZYGONE_AVAILABLE" == true ]]; then
-        ui_action_pair B "$(msg '切换显示模式' 'Display backend')" Z "$(msg 'Zygone 控制' 'Zygone control')"
-    else
-        ui_action B "$(msg '切换显示模式' 'Display backend')" "$(msg 'Anland ↔ Zygone 双向切换' 'Switch Anland ↔ Zygone')"
-    fi
+    case "$DESKTOP_PROFILE" in
+        phosh|anland-next|mango|denial|none)
+            if [[ "$DISPLAY_BACKEND" != zygone-wayland && "$ZYGONE_AVAILABLE" == true ]]; then
+                ui_action Z "$(msg 'Zygone 控制' 'Zygone control')" "$(msg '打开 Zygone 控制与体检' 'Open Zygone control & diagnostics')"
+            fi
+            ;;
+        *)
+            if [[ "$DISPLAY_BACKEND" != zygone-wayland && "$ZYGONE_AVAILABLE" == true ]]; then
+                ui_action_pair B "$(msg '切换显示模式' 'Display backend')" Z "$(msg 'Zygone 控制' 'Zygone control')"
+            else
+                ui_action B "$(msg '切换显示模式' 'Display backend')" "$(msg 'Anland ↔ Zygone 双向切换' 'Switch Anland ↔ Zygone')"
+            fi
+            ;;
+    esac
     ui_footer Q "$(msg '退出' 'Quit')"
 }
 
@@ -2434,14 +2412,11 @@ source_settings_menu() {
         printf '\n%b%s%b\n\n' "$COLOR_BOLD" "$(msg '软件源设置' 'Source settings')" "$COLOR_RESET"
         printf '  %b[1]%b %s - %s\n' "$COLOR_CYAN" "$COLOR_RESET" \
             "$(msg '安装器下载源' 'Installer download source')" "$(source_label)"
-        printf '  %b[2]%b %s\n' "$COLOR_CYAN" "$COLOR_RESET" \
-            "$(msg '系统软件源（LinuxMirrors）' 'System software mirrors (LinuxMirrors)')"
         printf '  %b[0]%b %s\n\n' "$COLOR_CYAN" "$COLOR_RESET" "$(msg '返回' 'Back')"
         printf '%s: ' "$(msg '请选择' 'Select')"
         IFS= read -r choice || return
         case "$choice" in
             1) select_download_source ;;
-            2) switch_system_mirrors ;;
             0|q|Q) return ;;
             *) continue ;;
         esac
@@ -2504,83 +2479,6 @@ manage_cache() {
             0|q|Q) return ;;
         esac
     done
-}
-
-switch_system_mirrors() {
-    local script_path status
-
-    clear_screen
-    draw_header
-    printf '\n%b%s%b\n\n' "$COLOR_BOLD" \
-        "$(msg '切换系统软件源' 'Switch system software mirrors')" "$COLOR_RESET"
-    printf '%s\n' "$(msg \
-        '此操作使用 LinuxMirrors 为当前容器选择并配置发行版软件源。' \
-        'This uses LinuxMirrors to select and configure repositories for the current container.')"
-    printf '%s\n' "$(msg \
-        '来源脚本：' 'Source script:')"
-    printf '  %s\n\n' "$LINUXMIRRORS_SCRIPT_URL"
-    printf '%b%s%b\n\n' "$COLOR_YELLOW" \
-        "$(msg \
-            '远程脚本将以 root 身份运行，并可能修改系统软件源配置。' \
-            'The remote script will run as root and may modify system repository configuration.')" \
-        "$COLOR_RESET"
-
-    if ((EUID != 0)) && ! command -v sudo >/dev/null 2>&1; then
-        printf '%b%s%b\n' "$COLOR_RED" \
-            "$(msg '该操作需要 root 权限，且系统未安装 sudo。' \
-                'This operation requires root access, and sudo is unavailable.')" "$COLOR_RESET"
-        pause_menu
-        return
-    fi
-    command -v curl >/dev/null 2>&1 || {
-        printf '%b%s%b\n' "$COLOR_RED" \
-            "$(msg '缺少 curl，无法下载 LinuxMirrors 脚本。' \
-                'curl is unavailable, so the LinuxMirrors script cannot be downloaded.')" "$COLOR_RESET"
-        pause_menu
-        return
-    }
-    confirm_run "$(msg '切换系统软件源' 'switch system software mirrors')" || return 0
-
-    MIRROR_WORK_DIR="$(mktemp -d -t droidspaces-linuxmirrors.XXXXXXXX)" || {
-        printf '%b%s%b\n' "$COLOR_RED" \
-            "$(msg '无法创建临时目录。' 'Could not create a temporary directory.')" "$COLOR_RESET"
-        pause_menu
-        return
-    }
-    chmod 0700 "$MIRROR_WORK_DIR" || true
-    script_path="$MIRROR_WORK_DIR/main.sh"
-    printf '\n%b%s%b\n' "$COLOR_BLUE" \
-        "$(msg '正在下载并检查 LinuxMirrors 脚本。' \
-            'Downloading and checking the LinuxMirrors script.')" "$COLOR_RESET"
-    if ! curl --fail --silent --show-error --location \
-        --retry 2 --retry-all-errors --connect-timeout 15 --max-time 180 \
-        "$LINUXMIRRORS_SCRIPT_URL" --output "$script_path" || \
-        [[ ! -s "$script_path" ]] || ! bash -n "$script_path"; then
-        cleanup_mirror_files
-        printf '%b%s%b\n' "$COLOR_RED" \
-            "$(msg 'LinuxMirrors 脚本下载或语法检查失败。' \
-                'The LinuxMirrors script failed to download or pass syntax checking.')" "$COLOR_RESET"
-        pause_menu
-        return
-    fi
-
-    printf '\n%b%s%b\n\n' "$COLOR_BLUE" \
-        "$(msg 'LinuxMirrors 脚本即将启动。' 'Starting the LinuxMirrors script.')" "$COLOR_RESET"
-    local script_sha
-    script_sha="$(sha256sum "$script_path")"; script_sha="${script_sha%% *}"
-    if run_system_tool_as_root mirrors "$script_path" "$script_sha"; then status=0; else status=$?; fi
-
-    cleanup_mirror_files
-
-    if ((status == 0)); then
-        printf '\n%b%s%b\n' "$COLOR_GREEN" \
-            "$(msg '系统软件源切换完成。' 'System software mirror switching completed.')" "$COLOR_RESET"
-    else
-        printf '\n%b%s%b\n' "$COLOR_RED" \
-            "$(msg "系统软件源切换失败，退出码：$status。" \
-                "System software mirror switching failed with exit code $status.")" "$COLOR_RESET"
-    fi
-    pause_menu
 }
 
 reclaim_sparse_storage() {
@@ -3047,8 +2945,8 @@ show_about() {
         '桌面更新项根据 /etc/droidspaces-desktop.conf 中的 DESKTOP 与 DISPLAY_BACKEND 字段自动适配：Zygone 后端进入 Zygone 实时控制与体检工具，Anland 后端进入对应组件维护。' \
         'The desktop entry adapts to DESKTOP and DISPLAY_BACKEND in /etc/droidspaces-desktop.conf: Zygone backend opens Zygone live control & diagnostics, while Anland backend manages Anland packages.')"
     printf '\n%s\n' "$(msg \
-        'Zygone 与 Anland ↔ Zygone 双模式切换支持范围（均要求 ARM64）：KDE/KDE mobile/GNOME 支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45、Arch Linux ARM；Niri 支持 Fedora 43/44/45 与 Arch Linux ARM；Hyprland 支持 Arch Linux ARM。' \
-        'Zygone and Anland ↔ Zygone switching support (ARM64): KDE/KDE mobile/GNOME on Debian 13, Ubuntu 26.04, Fedora 43/44/45, Arch Linux ARM; Niri on Fedora 43/44/45 and Arch Linux ARM; Hyprland on Arch Linux ARM.')"
+        'Zygone 与 Anland ↔ Zygone 双模式切换支持范围（均要求 ARM64）：KDE/KDE mobile/GNOME 支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45、Arch Linux ARM；Niri 支持 Fedora 43/44/45 与 Arch Linux ARM；Hyprland 支持 Arch Linux ARM；Phosh 仅支持 Zygone（Debian 13、Ubuntu 26.04、Fedora 43/44/45）。' \
+        'Zygone and Anland ↔ Zygone switching support (ARM64): KDE/KDE mobile/GNOME on Debian 13, Ubuntu 26.04, Fedora 43/44/45, Arch Linux ARM; Niri on Fedora 43/44/45 and Arch Linux ARM; Hyprland on Arch Linux ARM; Phosh (Zygone-only: Debian 13, Ubuntu 26.04, Fedora 43/44/45).')"
     printf '\n%s\n' "$(msg "构建来源记录：$source_record" "Build source record: $source_record")"
     printf '%s\n' "$(msg '后续更新记录：/var/lib/droidspaces-tui/operations/installed-tui.tsv' 'Installed update record: /var/lib/droidspaces-tui/operations/installed-tui.tsv')"
     pause_menu
@@ -3100,8 +2998,18 @@ main_menu() {
             u) manage_updates ;;
             a) show_about ;;
             b)
-                zygone_helper --switch-menu --source "$DOWNLOAD_SOURCE" || pause_menu
-                COMPONENT_REFRESH_REQUIRED=true
+                case "$DESKTOP_PROFILE" in
+                    phosh|anland-next|mango|denial|none)
+                        printf '\n%b%s%b\n' "$COLOR_YELLOW" \
+                            "$(msg "桌面 $(desktop_profile_label "$DESKTOP_PROFILE") 仅支持单一显示后端，不支持切换。" \
+                                "Desktop $(desktop_profile_label "$DESKTOP_PROFILE") uses a single display backend and cannot switch.")" "$COLOR_RESET"
+                        pause_menu
+                        ;;
+                    *)
+                        zygone_helper --switch-menu --source "$DOWNLOAD_SOURCE" || pause_menu
+                        COMPONENT_REFRESH_REQUIRED=true
+                        ;;
+                esac
                 ;;
             z)
                 if [[ "$ZYGONE_AVAILABLE" == true || "$DISPLAY_BACKEND" == zygone-wayland ]]; then
@@ -3125,7 +3033,6 @@ main_menu() {
 handle_signal() {
     restore_dynamic_menu_echo
     stop_component_version_workers
-    cleanup_mirror_files
     cleanup_update_files
     printf '\n'
     exit 130
@@ -3134,7 +3041,6 @@ handle_signal() {
 cleanup_all() {
     restore_dynamic_menu_echo
     stop_component_version_workers
-    cleanup_mirror_files
     cleanup_update_files
 }
 

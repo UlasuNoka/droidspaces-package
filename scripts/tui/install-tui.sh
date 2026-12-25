@@ -390,7 +390,7 @@ ds_operation_exit() {
 }
 # END DROIDSPACES SHARED operations
 
-readonly RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-Goldzxcbug/droidspaces-package}"
+readonly RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-UlasuNoka/droidspaces-package}"
 readonly RELEASE_TAG="Gold-bug-tui"
 readonly MANIFEST_NAME="Gold-bug-tui-manifest"
 readonly BUNDLE_NAME="Gold-bug-tui.tar.gz"

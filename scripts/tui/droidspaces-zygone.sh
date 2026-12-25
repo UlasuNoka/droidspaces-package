@@ -154,6 +154,7 @@ zg_desktop_label() {
         kde) printf 'KDE' ;;
         kde-mobile) printf 'KDE mobile' ;;
         gnome) printf 'GNOME' ;;
+        phosh) printf 'Phosh' ;;
         niri) printf 'Niri' ;;
         hyprland) printf 'Hyprland' ;;
         mango) printf 'Mango' ;;
@@ -487,6 +488,19 @@ zg_desktop_health_lines() {
             command -v kscreen-doctor >/dev/null 2>&1 && kscreen=true
             printf 'KDE: kscreen-doctor=%s\n' "$kscreen"
             ;;
+        phosh)
+            local phosh_bin=false phoc_bin=false phoc_ini=false osk=missing
+            [[ -x "$root/usr/bin/phosh-session" ]] && phosh_bin=true
+            [[ -x "$root/usr/bin/phoc" ]] && phoc_bin=true
+            [[ -f "$root/etc/phosh/phoc.ini" ]] && phoc_ini=true
+            if [[ -x "$root/usr/bin/phosh-osk-stevia" ]]; then
+                osk='stevia'
+            elif [[ -x "$root/usr/bin/squeekboard" ]]; then
+                osk='squeekboard'
+            fi
+            printf 'Phosh: phosh-session=%s  phoc=%s  phoc.ini=%s  osk=%s\n' \
+                "$phosh_bin" "$phoc_bin" "$phoc_ini" "$osk"
+            ;;
     esac
 }
 
@@ -613,14 +627,14 @@ zg_validate_switch_support() {
     esac
 
     case "$ZG_SYSTEM_ID:$ZG_SYSTEM_VERSION" in
-        debian:13*|ubuntu:26.04*|fedora:43*|fedora:44*|fedora:45*|arch:*|archarm:*|archlinux:*)
+        debian:13*|ubuntu:26.04*|fedora:4[3-9]*|arch:*|archarm:*|archlinux:*)
             distro_ok=true
             ;;
     esac
     if [[ "$distro_ok" != true ]]; then
         printf '%s\n' "$(zg_msg \
-            "当前发行版不支持此切换：${ZG_SYSTEM_LABEL}（支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45、Arch Linux ARM）。" \
-            "Unsupported distribution for backend switching: ${ZG_SYSTEM_LABEL} (supports Debian 13, Ubuntu 26.04, Fedora 43/44/45, Arch Linux ARM).")" >&2
+            "当前发行版不支持此切换：${ZG_SYSTEM_LABEL}（支持 Debian 13、Ubuntu 26.04、Fedora 43+、Arch Linux ARM）。" \
+            "Unsupported distribution for backend switching: ${ZG_SYSTEM_LABEL} (supports Debian 13, Ubuntu 26.04, Fedora 43+, Arch Linux ARM).")" >&2
         return 1
     fi
 
@@ -633,11 +647,11 @@ zg_validate_switch_support() {
             ;;
         niri:zygone-wayland)
             case "$ZG_SYSTEM_ID:$ZG_SYSTEM_VERSION" in
-                fedora:43*|fedora:44*|fedora:45*|arch:*|archarm:*|archlinux:*) return 0 ;;
+                fedora:4[3-9]*|arch:*|archarm:*|archlinux:*) return 0 ;;
                 *)
                     printf '%s\n' "$(zg_msg \
-                        "Niri 在 ${ZG_SYSTEM_LABEL} 上不支持 Zygone：官方 apt 源不含 niri，仅支持 Fedora 43/44/45 与 Arch Linux ARM。" \
-                        "Niri does not support Zygone on ${ZG_SYSTEM_LABEL}: official apt repos do not contain niri (supported on Fedora 43/44/45 and Arch Linux ARM).")" >&2
+                        "Niri 在 ${ZG_SYSTEM_LABEL} 上不支持 Zygone：官方 apt 源不含 niri，仅支持 Fedora 43+ 与 Arch Linux ARM。" \
+                        "Niri does not support Zygone on ${ZG_SYSTEM_LABEL}: official apt repos do not contain niri (supported on Fedora 43+ and Arch Linux ARM).")" >&2
                     return 1
                     ;;
             esac
@@ -655,6 +669,12 @@ zg_validate_switch_support() {
                     return 1
                     ;;
             esac
+            ;;
+        phosh:*)
+            printf '%s\n' "$(zg_msg \
+                "Phosh 仅支持 Zygone Wayland，不支持 Anland 或双模式切换。" \
+                "Phosh is Zygone-only and does not support Anland or dual-backend switching.")" >&2
+            return 1
             ;;
         anland-next:*|mango:*|denial:*|none:*)
             printf '%s\n' "$(zg_msg \
@@ -758,14 +778,32 @@ void ei_seat_unbind_capabilities(void *seat, ...) {
      * Keep touch, pointer, and keyboard simultaneously bound in mutter-devkit
      * under Zygone instead of letting it unbind EI_DEVICE_CAP_TOUCH.
      */
-    if (n == 1 && caps[0] == EI_DEVICE_CAP_TOUCH &&
-        program_invocation_short_name != NULL &&
+    if (program_invocation_short_name != NULL &&
         strcmp(program_invocation_short_name, "mutter-devkit") == 0) {
-        ei_seat_caps_fn real_bind = resolve_next_symbol("ei_seat_bind_capabilities");
-        if (real_bind != NULL) {
-            real_bind(seat, EI_DEVICE_CAP_TOUCH, (void *)0);
+        int filtered[MAX_CAPS];
+        size_t out_n = 0;
+        int saw_touch = 0;
+
+        for (size_t i = 0; i < n; i++) {
+            if (caps[i] == EI_DEVICE_CAP_TOUCH) {
+                saw_touch = 1;
+            } else {
+                filtered[out_n++] = caps[i];
+            }
         }
-        return;
+        if (saw_touch) {
+            ei_seat_caps_fn real_bind = resolve_next_symbol("ei_seat_bind_capabilities");
+            if (real_bind != NULL) {
+                real_bind(seat, EI_DEVICE_CAP_TOUCH, (void *)0);
+            }
+            if (out_n == 0) {
+                return;
+            }
+            for (size_t i = 0; i < out_n; i++) {
+                caps[i] = filtered[i];
+            }
+            n = out_n;
+        }
     }
 
     ei_seat_caps_fn real_unbind = resolve_next_symbol("ei_seat_unbind_capabilities");
@@ -1044,7 +1082,7 @@ config="${DROIDSPACES_DESKTOP_CONFIG:-/etc/droidspaces-desktop.conf}"
 [[ -r "$config" ]] || { echo "缺少桌面配置文件：$config" >&2; exit 1; }
 source "$config"
 
-zygone_prep='while [ ! -S /run/zygone/wayland-0 ]; do sleep 0.5; done; set -a; [ -r /run/droidspaces.env ] && . /run/droidspaces.env; [ -r /run/zygone/env ] && . /run/zygone/env; set +a; export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-/run/zygone/wayland-0}"; unset ANLAND ANLAND_SOCKET ANLAND_DRM_DEVICE ANLAND_SKIP_IMPLICIT_SYNC_WAIT'
+zygone_prep='while [ ! -S /run/zygone/wayland-0 ]; do sleep 0.5; done; set -a; [ -r /run/droidspaces.env ] && . /run/droidspaces.env; [ -r /run/zygone/env ] && . /run/zygone/env; set +a; if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR}/bus" ]; then export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"; fi; export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-/run/zygone/wayland-0}"; unset ANLAND ANLAND_SOCKET ANLAND_DRM_DEVICE ANLAND_SKIP_IMPLICIT_SYNC_WAIT ANLAND_PRESENT_BACKEND ANLAND_RUNTIME_DIR XWAYLAND_GBM_DEVICE GNOME_WAYLAND_DISPLAY'
 
 case "${DESKTOP:-}:${DISPLAY_BACKEND:-}" in
     none:x11) command_line='exit 0' ;;
@@ -1055,6 +1093,7 @@ case "${DESKTOP:-}:${DISPLAY_BACKEND:-}" in
     kde-mobile:zygone-wayland) command_line="${zygone_prep}; exec startplasmamobile" ;;
     gnome:anland-wayland) command_line='exec gnome-session --session=gnome' ;;
     gnome:zygone-wayland) command_line="${zygone_prep}; exec gnome-session --session=gnome" ;;
+    phosh:zygone-wayland) command_line="${zygone_prep}; export WLR_BACKENDS=wayland GDMSESSION=phosh; exec /usr/bin/phosh-session" ;;
     anland-next:anland-wayland) command_line='exec /usr/bin/anland-session' ;;
     niri:anland-wayland) command_line='exec /usr/bin/niri-anland' ;;
     niri:zygone-wayland) command_line="${zygone_prep}; exec /usr/bin/niri" ;;
@@ -1388,7 +1427,7 @@ zg_phase1_to_zygone() {
                             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mutter-dev-bin || return 1
                     fi
                     ;;
-                fedora:43*|fedora:44*|fedora:45*)
+                fedora:4[3-9]*)
                     if ! rpm -q mutter-devkit >/dev/null 2>&1; then
                         dnf install -y --setopt=install_weak_deps=False mutter-devkit || return 1
                     fi
@@ -1816,6 +1855,22 @@ zg_switch_backend_menu() {
         zg_line "$(zg_msg '当前桌面' 'Desktop'): $(zg_desktop_label "$ZG_DESKTOP") ($ZG_DESKTOP)"
         zg_line "$(zg_msg '当前后端' 'Current backend'): ${ZG_BACKEND:-unset}"
         printf '\n'
+        if [[ "$ZG_DESKTOP" == phosh ]]; then
+            zg_line "$(zg_msg 'Phosh 仅支持 Zygone Wayland，不支持切换为 Anland。' 'Phosh is Zygone-only and cannot switch to Anland.')" "$ZG_YELLOW"
+            printf '\n'
+            zg_line "[1] $(zg_msg '仅修复当前 Zygone 容器配置' 'Repair current Zygone container config only')" "$ZG_CYAN"
+            printf '\n'
+            zg_line "$(zg_msg '[0] 返回' '[0] Back')"
+            zg_read_choice; read_status=$?
+            ((read_status != 2)) || continue
+            ((read_status == 0)) || return 0
+            choice="$ZG_CHOICE"
+            case "${choice,,}" in
+                0|q) return 0 ;;
+                1|3) zg_cmd_repair_config; zg_pause ;;
+            esac
+            continue
+        fi
         zg_line "[1] $(zg_msg '切换为 Zygone Wayland（原版桌面/合成器）' 'Switch to Zygone Wayland (stock desktop/compositor)')" "$ZG_CYAN"
         zg_line "[2] $(zg_msg '切换为 Anland Wayland（Anland 补丁包）' 'Switch to Anland Wayland (Anland patched packages)')" "$ZG_CYAN"
         if [[ "$ZG_BACKEND" == zygone-wayland ]]; then
@@ -1879,7 +1934,11 @@ zg_main_menu() {
         zg_line "[1] $(zg_msg '实时显示与输入控制（免 root，立即生效）' 'Live display & input control (rootless, immediate)')" "$ZG_CYAN"
         zg_line "[2] $(zg_msg '容器运行状态体检' 'Container health diagnostics')" "$ZG_CYAN"
         zg_line "[3] $(zg_msg '会话与配置维护' 'Session & config maintenance')" "$ZG_CYAN"
-        zg_line "[4] $(zg_msg '切换显示模式 (Anland ↔ Zygone)' 'Switch display backend (Anland ↔ Zygone)')" "$ZG_CYAN"
+        if [[ "$ZG_DESKTOP" == phosh ]]; then
+            zg_line "[4] $(zg_msg '修复 Zygone 配置（Phosh 仅支持 Zygone）' 'Repair Zygone config (Phosh is Zygone-only)')" "$ZG_CYAN"
+        else
+            zg_line "[4] $(zg_msg '切换显示模式 (Anland ↔ Zygone)' 'Switch display backend (Anland ↔ Zygone)')" "$ZG_CYAN"
+        fi
         zg_line "[5] $(zg_msg 'GPU 渲染路径与 Zygone Mesa 选项' 'GPU rendering paths & Zygone Mesa options')" "$ZG_CYAN"
         printf '\n'
         zg_line "$(zg_msg '[0] 返回 / 退出' '[0] Back / Quit')"

@@ -8,7 +8,7 @@ on:
         description: 同步发布到 CNB 国内镜像
         required: true
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -30,12 +30,12 @@ jobs:
       - name: 检出发布源
         uses: actions/checkout@v6
 
-      - name: 要求从 main 分支触发
+      - name: 要求从 main 或 personal 分支触发
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == main ]] || {
-            echo "此工作流必须从 main 分支触发。" >&2
+          [[ "$GITHUB_REF_NAME" =~ ^(main|personal)$ ]] || {
+            echo "This workflow must be triggered from the main or personal branch." >&2
             exit 1
           }
 
