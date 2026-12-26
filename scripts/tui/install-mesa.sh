@@ -19,6 +19,7 @@ source "$DS_OPERATION_LIB_DIR/operation-common.sh"
 # 同时安装 droidspaces-media-decode 发布的视频编解码 VA-API 驱动。
 # 根据 /etc/os-release 选择 Mesa 归档格式和包管理器。
 readonly RELEASE_REPOSITORY="Goldzxcbug/droidspaces-package"
+readonly UPSTREAM_MESA_REPOSITORY="lfdevs/mesa-for-android-container"
 readonly CNB_RELEASE_REPOSITORY="goldzxcbug/droidspaces-package"
 readonly DISTRIBUTION_TAG="mesa-for-android-container"
 readonly DISTRIBUTION_MANIFEST_NAME="mesa-distribution-manifest"
@@ -52,6 +53,7 @@ ARCHIVE_KIND=""
 WORK_DIR=""
 ARCHIVE_FILE=""
 ARCHIVE_NAME=""
+ARCHIVE_REPOSITORY="$RELEASE_REPOSITORY"
 RELEASE_TAG=""
 DOWNLOAD_URL=""
 DOWNLOAD_SOURCE=""
@@ -163,6 +165,7 @@ mesa_archive_version() {
         *_archlinux_arm64.tar) version="${version%_archlinux_arm64.tar}" ;;
         *_debian_bookworm_arm64.tar.gz) version="${version%_debian_bookworm_arm64.tar.gz}" ;;
         *_debian_trixie_arm64.tar.gz) version="${version%_debian_trixie_arm64.tar.gz}" ;;
+        *_debian_testing_arm64.tar.gz) version="${version%_debian_testing_arm64.tar.gz}" ;;
         *_ubuntu_noble_arm64.tar.gz) version="${version%_ubuntu_noble_arm64.tar.gz}" ;;
         *_ubuntu_questing_arm64.tar.gz) version="${version%_ubuntu_questing_arm64.tar.gz}" ;;
         *_ubuntu_resolute_arm64.tar.gz) version="${version%_ubuntu_resolute_arm64.tar.gz}" ;;
@@ -457,6 +460,7 @@ detect_target() {
 
     local distro_id="${ID,,}"
     local version_id="${VERSION_ID:-}"
+    local version_codename="${VERSION_CODENAME:-}"
     # ArmadaOS (ID=armada*, Fedora based) counts as Fedora; VERSION_ID may carry a build suffix.
     if [[ "$distro_id" == armada* ]]; then
         distro_id=fedora
@@ -491,9 +495,22 @@ detect_target() {
                     ARCHIVE_KIND="tar.gz"
                     ASSET_PATTERN='^mesa-for-android-container_[^/]+_debian_trixie_arm64\.tar\.gz$'
                     ;;
+                ""|14*)
+                    TARGET="Debian Testing"
+                    PACKAGE_MANAGER="apt"
+                    ARCHIVE_KIND="tar.gz"
+                    ASSET_PATTERN='^mesa-for-android-container_[^/]+_debian_testing_arm64\.tar\.gz$'
+                    ;;
                 *)
-                    die "不支持当前系统 ${system_name}。仅支持 Debian 12、13。" \
-                        "Unsupported system: ${system_name}. Only Debian 12 and 13 are supported."
+                    if [[ "$version_codename" == "forky" || "$version_codename" == "testing" ]]; then
+                        TARGET="Debian Testing"
+                        PACKAGE_MANAGER="apt"
+                        ARCHIVE_KIND="tar.gz"
+                        ASSET_PATTERN='^mesa-for-android-container_[^/]+_debian_testing_arm64\.tar\.gz$'
+                    else
+                        die "不支持当前系统 ${system_name}。仅支持 Debian 12、13 和 Testing。" \
+                            "Unsupported system: ${system_name}. Only Debian 12, 13, and Testing are supported."
+                    fi
                     ;;
             esac
             ;;
@@ -647,12 +664,148 @@ download_manifest_for_source() {
     download_file "$manifest_url" "$destination" true
 }
 
+resolve_upstream_debian_testing_asset() {
+    local source_tag="$1"
+    local archive_version archive_name official_url assets_html api_json
+    local digest_line="" archive_checksum="" archive_size=""
+
+    [[ "$source_tag" =~ ^mesa-[0-9A-Za-z.+:~_-]{1,120}$ ]] || die \
+        "Mesa 分发清单缺少有效的上游 source_tag。" \
+        "The Mesa distribution manifest has no valid upstream source_tag."
+
+    case "$DOWNLOAD_SOURCE" in
+        1|2) ;;
+        *)
+            die "Debian Testing 的 Mesa 包需从 GitHub 上游（${UPSTREAM_MESA_REPOSITORY}）获取，请使用下载源 --1（GitHub）或 --2（GH Proxy）。" \
+                "Debian Testing Mesa is fetched from upstream GitHub (${UPSTREAM_MESA_REPOSITORY}); use --1 (GitHub) or --2 (GH Proxy)."
+            ;;
+    esac
+
+    archive_version="${source_tag#mesa-}"
+    archive_name="mesa-for-android-container_${archive_version}_debian_testing_arm64.tar.gz"
+    official_url="${GITHUB_RELEASE_URL}/${UPSTREAM_MESA_REPOSITORY}/releases/download/${source_tag}/${archive_name}"
+    assets_html="$WORK_DIR/upstream-expanded-assets.html"
+    rm -f -- "$assets_html"
+
+    log "正在从 GitHub 上游校验 ${archive_name} 摘要..." \
+        "Resolving SHA-256 digest for ${archive_name} from upstream GitHub..."
+
+    if download_file "${GITHUB_RELEASE_URL}/${UPSTREAM_MESA_REPOSITORY}/releases/expanded_assets/${source_tag}" \
+        "$assets_html" true; then
+        digest_line="$(awk -v name="$archive_name" '
+            {
+                if (index($0, "digest for " name "\"") > 0 &&
+                    match($0, /sha256:[0-9A-Fa-f]{64}/)) {
+                    print substr($0, RSTART + 7, 64)
+                    found = 1
+                    exit
+                }
+            }
+            END { if (!found) exit 1 }
+        ' "$assets_html" 2>/dev/null || true)"
+        if [[ -z "$digest_line" ]]; then
+            digest_line="$(awk -v name="$archive_name" '
+                index($0, "/" name "\"") > 0 { in_item = 1; lines = 0; next }
+                in_item {
+                    lines++
+                    if (index($0, "/releases/download/") > 0 || lines > 25) {
+                        in_item = 0
+                        next
+                    }
+                    if (match($0, /sha256:[0-9A-Fa-f]{64}/)) {
+                        print substr($0, RSTART + 7, 64)
+                        found = 1
+                        exit
+                    }
+                }
+                END { if (!found) exit 1 }
+            ' "$assets_html" 2>/dev/null || true)"
+        fi
+        archive_checksum="${digest_line,,}"
+    fi
+
+    if [[ ! "$archive_checksum" =~ ^[0-9a-f]{64}$ ]]; then
+        api_json="$WORK_DIR/upstream-release.json"
+        rm -f -- "$api_json"
+        if command -v curl >/dev/null 2>&1 &&
+           curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 60 \
+               -H 'Accept: application/vnd.github+json' \
+               "https://api.github.com/repos/${UPSTREAM_MESA_REPOSITORY}/releases/tags/${source_tag}" \
+               -o "$api_json" 2>/dev/null; then
+            local parsed=""
+            if command -v jq >/dev/null 2>&1; then
+                parsed="$(jq -r --arg name "$archive_name" '
+                    .assets[]? | select(.name == $name) |
+                    "\(.digest // "")\t\(.size // "")"
+                ' "$api_json" 2>/dev/null | head -n 1 || true)"
+                if [[ -n "$parsed" ]]; then
+                    IFS=$'\t' read -r digest_line archive_size <<< "$parsed"
+                    if [[ "$digest_line" =~ ^sha256:([0-9A-Fa-f]{64})$ ]]; then
+                        archive_checksum="${BASH_REMATCH[1],,}"
+                    fi
+                fi
+            else
+                parsed="$(awk -v name="$archive_name" '
+                    index($0, "\"name\": \"" name "\"") > 0 { in_asset = 1; depth = 1; next }
+                    in_asset {
+                        if (depth == 1) {
+                            if (match($0, /"size":[[:space:]]*[0-9]+/)) {
+                                s = substr($0, RSTART, RLENGTH)
+                                sub(/^"size":[[:space:]]*/, "", s)
+                                size = s
+                            }
+                            if (match($0, /"digest":[[:space:]]*"sha256:[0-9A-Fa-f]{64}"/)) {
+                                d = substr($0, RSTART, RLENGTH)
+                                sub(/^.*sha256:/, "", d)
+                                sub(/"$/, "", d)
+                                digest = d
+                            }
+                        }
+                        opens = gsub(/\{/, "{")
+                        closes = gsub(/\}/, "}")
+                        depth += opens - closes
+                        if (depth <= 0) {
+                            if (digest != "") {
+                                print digest "\t" size
+                                found = 1
+                            }
+                            exit
+                        }
+                    }
+                    END { if (!found) exit 1 }
+                ' "$api_json" 2>/dev/null || true)"
+                if [[ -n "$parsed" ]]; then
+                    IFS=$'\t' read -r digest_line archive_size <<< "$parsed"
+                    archive_checksum="${digest_line,,}"
+                fi
+            fi
+        fi
+    fi
+
+    [[ "$archive_checksum" =~ ^[0-9a-f]{64}$ ]] || die \
+        "无法校验上游 Debian Testing Mesa 包 ${archive_name} 的 SHA-256 摘要。" \
+        "Could not verify SHA-256 digest for upstream Debian Testing Mesa archive ${archive_name}."
+
+    [[ "$archive_size" =~ ^[0-9]+$ ]] || archive_size=""
+    if [[ -n "$archive_size" ]] && (( archive_size > MAX_ARCHIVE_BYTES )); then
+        die 'Mesa 包超过大小限制。' 'Mesa archive exceeds the size limit.'
+    fi
+
+    ARCHIVE_NAME="$archive_name"
+    ARCHIVE_REPOSITORY="$UPSTREAM_MESA_REPOSITORY"
+    RELEASE_TAG="$source_tag"
+    EXPECTED_ARCHIVE_SHA256="$archive_checksum"
+    EXPECTED_ARCHIVE_SIZE="$archive_size"
+    OFFICIAL_DOWNLOAD_URL="$official_url"
+}
+
 # 分发清单是 Release 中的普通资产，读取它不消耗 GitHub API 配额；
 # 构建矩阵并发很高，走 api.github.com 会因匿名配额（60 次/小时/IP）被限流。
 parse_distribution_manifest() {
     local manifest_file="$1"
     local manifest_size rows checksum size asset archive_name="" canonical_base
     local metadata_line media_tag="" media_tag_seen=false
+    local source_tag="" source_tag_seen=false use_upstream_testing=false
     local archive_count=0 driver_count=0 checksums_count=0
     local archive_checksum="" archive_size=""
     local driver_checksum="" driver_size=""
@@ -675,10 +828,17 @@ parse_distribution_manifest() {
                 media_tag_seen=true
                 media_tag="${metadata_line#media_tag=}"
                 ;;
+            source_tag=*)
+                [[ "$source_tag_seen" == false ]] || die '分发清单重复源版本。' 'Duplicate source_tag in the distribution manifest.'
+                source_tag_seen=true
+                source_tag="${metadata_line#source_tag=}"
+                ;;
         esac
     done < "$manifest_file"
     [[ -z "$media_tag" || "$media_tag" =~ ^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$ ]] || \
         die '分发清单中的媒体版本无效。' 'Invalid media version in the distribution manifest.'
+    [[ -z "$source_tag" || "$source_tag" =~ ^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,127}$ ]] || \
+        die '分发清单中的 source_tag 无效。' 'Invalid source_tag in the distribution manifest.'
 
     while IFS=$'\t' read -r checksum size asset; do
         [[ -n "$checksum" && -n "$size" && -n "$asset" ]] || continue
@@ -703,10 +863,14 @@ parse_distribution_manifest() {
     done <<< "$rows"
 
     if [[ "$INSTALL_SCOPE" != media ]]; then
-        (( archive_count == 1 )) || die \
-            "${TARGET} 在 Mesa 分发清单中没有唯一的 ARM64 包。" \
-            "The Mesa distribution manifest has no unique ARM64 archive for ${TARGET}."
-        (( archive_size <= MAX_ARCHIVE_BYTES )) || die 'Mesa 包超过大小限制。' 'Mesa archive exceeds the size limit.'
+        if (( archive_count == 0 )) && [[ "$TARGET" == "Debian Testing" ]]; then
+            use_upstream_testing=true
+        else
+            (( archive_count == 1 )) || die \
+                "${TARGET} 在 Mesa 分发清单中没有唯一的 ARM64 包。" \
+                "The Mesa distribution manifest has no unique ARM64 archive for ${TARGET}."
+            (( archive_size <= MAX_ARCHIVE_BYTES )) || die 'Mesa 包超过大小限制。' 'Mesa archive exceeds the size limit.'
+        fi
     fi
     if [[ "$INSTALL_SCOPE" != mesa ]]; then
         (( driver_count == 1 && checksums_count == 1 )) || die \
@@ -717,6 +881,7 @@ parse_distribution_manifest() {
     fi
 
     ARCHIVE_NAME="$archive_name"
+    ARCHIVE_REPOSITORY="$RELEASE_REPOSITORY"
     RELEASE_TAG="$DISTRIBUTION_TAG"
     EXPECTED_ARCHIVE_SHA256="$archive_checksum"
     EXPECTED_ARCHIVE_SIZE="$archive_size"
@@ -729,6 +894,10 @@ parse_distribution_manifest() {
     OFFICIAL_DOWNLOAD_URL="$canonical_base/$ARCHIVE_NAME"
     MEDIA_DRIVER_DOWNLOAD_URL="$canonical_base/$MEDIA_DRIVER_NAME"
     MEDIA_CHECKSUMS_DOWNLOAD_URL="$canonical_base/$MEDIA_CHECKSUMS_NAME"
+
+    if [[ "$use_upstream_testing" == true ]]; then
+        resolve_upstream_debian_testing_asset "$source_tag"
+    fi
 }
 
 # 三个下载源都只读取各自 Release 上的分发清单：清单是普通资产，
@@ -768,6 +937,10 @@ resolve_release_asset() {
 }
 
 choose_mesa_version() {
+    if [[ "$ARCHIVE_REPOSITORY" != "$RELEASE_REPOSITORY" ]]; then
+        die "Debian Testing 的 Mesa 包直接来自上游最新构建，不支持 --choose 切换历史版本。" \
+            "Debian Testing Mesa is fetched from the upstream release and does not support --choose."
+    fi
     local catalog="$WORK_DIR/$VERSIONS_MANIFEST_NAME" authoritative url rows checksum size asset choice index catalog_row expected_sha expected_size actual_sha answer
     local -a names=() digests=() sizes=()
     log "正在获取 Mesa 版本列表..." "Fetching the Mesa version catalog..."
@@ -864,7 +1037,7 @@ download_source_name() {
 download_url_for_source() {
     local source="$1"
 
-    download_url_for_release_asset "$source" "$RELEASE_REPOSITORY" "$OFFICIAL_DOWNLOAD_URL"
+    download_url_for_release_asset "$source" "$ARCHIVE_REPOSITORY" "$OFFICIAL_DOWNLOAD_URL"
 }
 
 release_asset_url_for_source() {

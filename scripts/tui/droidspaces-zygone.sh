@@ -630,11 +630,14 @@ zg_validate_switch_support() {
         debian:13*|ubuntu:26.04*|fedora:4[3-9]*|arch:*|archarm:*|archlinux:*)
             distro_ok=true
             ;;
+        debian:|debian:14*)
+            [[ "$target" == zygone-wayland ]] && distro_ok=true
+            ;;
     esac
     if [[ "$distro_ok" != true ]]; then
         printf '%s\n' "$(zg_msg \
-            "当前发行版不支持此切换：${ZG_SYSTEM_LABEL}（支持 Debian 13、Ubuntu 26.04、Fedora 43+、Arch Linux ARM）。" \
-            "Unsupported distribution for backend switching: ${ZG_SYSTEM_LABEL} (supports Debian 13, Ubuntu 26.04, Fedora 43+, Arch Linux ARM).")" >&2
+            "当前发行版不支持此切换：${ZG_SYSTEM_LABEL}（支持 Debian 13、Ubuntu 26.04、Fedora 43+、Arch Linux ARM；Debian Testing 仅支持 zygone-wayland）。" \
+            "Unsupported distribution for backend switching: ${ZG_SYSTEM_LABEL} (supports Debian 13, Ubuntu 26.04, Fedora 43+, Arch Linux ARM; Debian Testing supports zygone-wayland only).")" >&2
         return 1
     fi
 
@@ -1323,7 +1326,14 @@ zg_configure_gnome_dropin() {
                 'Found mutter-devkit but missing GNOME Shell systemd user unit.')" >&2
             return 1
         fi
-        printf -v dropin_content '[Service]\nEnvironment=LD_PRELOAD=/usr/local/lib/droidspaces/libmdk-touch-shim.so\nExecStart=\nExecStart=%s\n' "$exec_start"
+        local ld_preload="/usr/local/lib/droidspaces/libmdk-touch-shim.so"
+        local extra_shim
+        for extra_shim in libmutter-touch-queue-fix.so libmutter-virtual-refresh-fix.so; do
+            if [[ -f "$root/usr/local/lib/droidspaces/$extra_shim" ]]; then
+                ld_preload="${ld_preload}:/usr/local/lib/droidspaces/${extra_shim}"
+            fi
+        done
+        printf -v dropin_content '[Service]\nEnvironment=LD_PRELOAD=%s\nExecStart=\nExecStart=%s\n' "$ld_preload" "$exec_start"
         zg_write_atomic_file "$dropin_dir/10-zygone-devkit.conf" 0644 "$dropin_content" || return 1
         if [[ -e "$d_wayland/10-zygone-nested.conf" ]]; then
             ds_operation_backup "$d_wayland/10-zygone-nested.conf" || return 1
