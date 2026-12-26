@@ -1341,7 +1341,19 @@ zg_configure_gnome_dropin() {
                 ld_preload="${ld_preload}:/usr/local/lib/droidspaces/${extra_shim}"
             fi
         done
-        printf -v dropin_content '[Service]\nEnvironment=LD_PRELOAD=%s\nExecStart=\nExecStart=%s\n' "$ld_preload" "$exec_start"
+        local preserved_refresh="" existing_refresh=""
+        if [[ -f "$dropin_dir/10-zygone-devkit.conf" && -r "$dropin_dir/10-zygone-devkit.conf" ]]; then
+            existing_refresh="$(sed -nE 's/^Environment=MUTTER_VIRTUAL_REFRESH_RATE=([0-9]+(\.[0-9]+)?)$/\1/p' "$dropin_dir/10-zygone-devkit.conf" | tail -n 1 || true)"
+            if [[ -n "$existing_refresh" ]] &&
+               LC_ALL=C awk -v r="$existing_refresh" 'BEGIN { exit !(r >= 30 && r <= 240) }'; then
+                preserved_refresh="$existing_refresh"
+            fi
+        fi
+        local refresh_env_line=""
+        if [[ -n "$preserved_refresh" ]]; then
+            refresh_env_line="Environment=MUTTER_VIRTUAL_REFRESH_RATE=${preserved_refresh}"$'\n'
+        fi
+        printf -v dropin_content '[Service]\nEnvironment=LD_PRELOAD=%s\n%sExecStart=\nExecStart=%s\n' "$ld_preload" "$refresh_env_line" "$exec_start"
         zg_write_atomic_file "$dropin_dir/10-zygone-devkit.conf" 0644 "$dropin_content" || return 1
         if [[ -e "$d_wayland/10-zygone-nested.conf" ]]; then
             ds_operation_backup "$d_wayland/10-zygone-nested.conf" || return 1
