@@ -461,6 +461,7 @@ detect_target() {
     local distro_id="${ID,,}"
     local version_id="${VERSION_ID:-}"
     local version_codename="${VERSION_CODENAME:-}"
+    version_codename="${version_codename,,}"
     # ArmadaOS (ID=armada*, Fedora based) counts as Fedora; VERSION_ID may carry a build suffix.
     if [[ "$distro_id" == armada* ]]; then
         distro_id=fedora
@@ -495,7 +496,7 @@ detect_target() {
                     ARCHIVE_KIND="tar.gz"
                     ASSET_PATTERN='^mesa-for-android-container_[^/]+_debian_trixie_arm64\.tar\.gz$'
                     ;;
-                ""|14*)
+                14*)
                     TARGET="Debian Testing"
                     PACKAGE_MANAGER="apt"
                     ARCHIVE_KIND="tar.gz"
@@ -914,9 +915,8 @@ resolve_release_asset() {
     download_manifest_for_source "$DOWNLOAD_SOURCE" "$MESA_MANIFEST_FILE" || die \
         "无法从 ${source_name} 下载 Mesa 分发清单。" \
         "Could not download the Mesa distribution manifest from ${source_name}."
-    parse_distribution_manifest "$MESA_MANIFEST_FILE"
-
     # 代理源转发的是 GitHub 内容，要求与 GitHub 权威清单逐字节一致；
+    # 校验必须在解析清单与访问上游 Debian Testing 资源之前完成。
     # CNB 镜像独立托管，沿用原有的清单自校验模型。
     if [[ "$DOWNLOAD_SOURCE" == "2" ]]; then
         AUTHORITATIVE_MANIFEST_FILE="$WORK_DIR/${DISTRIBUTION_MANIFEST_NAME}.github"
@@ -927,6 +927,7 @@ resolve_release_asset() {
             "${source_name} 的 Mesa 分发清单与 GitHub 不一致。" \
             "The Mesa distribution manifest on ${source_name} differs from GitHub."
     fi
+    parse_distribution_manifest "$MESA_MANIFEST_FILE"
     if [[ "$INSTALL_SCOPE" != media ]]; then
         if [[ "$CHOOSE_VERSION" == true ]]; then
             log "默认 Mesa 包: ${ARCHIVE_NAME}" "Default Mesa asset: ${ARCHIVE_NAME}"
@@ -938,8 +939,8 @@ resolve_release_asset() {
 
 choose_mesa_version() {
     if [[ "$ARCHIVE_REPOSITORY" != "$RELEASE_REPOSITORY" ]]; then
-        die "Debian Testing 的 Mesa 包直接来自上游最新构建，不支持 --choose 切换历史版本。" \
-            "Debian Testing Mesa is fetched from the upstream release and does not support --choose."
+        die "Debian Testing 的 Mesa 包直接来自上游最新构建，不支持 --choose-version 切换历史版本。" \
+            "Debian Testing Mesa is fetched from the upstream release and does not support --choose-version."
     fi
     local catalog="$WORK_DIR/$VERSIONS_MANIFEST_NAME" authoritative url rows checksum size asset choice index catalog_row expected_sha expected_size actual_sha answer
     local -a names=() digests=() sizes=()

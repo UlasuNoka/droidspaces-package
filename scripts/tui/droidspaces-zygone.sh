@@ -68,6 +68,7 @@ ZG_BOLD='' ZG_CYAN='' ZG_GREEN='' ZG_YELLOW='' ZG_RED='' ZG_DIM='' ZG_RESET=''
 
 ZG_SYSTEM_ID='unknown'
 ZG_SYSTEM_VERSION=''
+ZG_SYSTEM_CODENAME=''
 ZG_SYSTEM_LABEL='Unknown Linux'
 ZG_ARCH='unknown'
 ZG_DESKTOP='none'
@@ -168,12 +169,14 @@ zg_desktop_label() {
 zg_detect_system() {
     ZG_SYSTEM_ID='unknown'
     ZG_SYSTEM_VERSION=''
+    ZG_SYSTEM_CODENAME=''
     ZG_SYSTEM_LABEL='Unknown Linux'
     if [[ -r "$ZYGONE_OS_RELEASE" ]]; then
-        local ID='' VERSION_ID='' PRETTY_NAME=''
+        local ID='' VERSION_ID='' VERSION_CODENAME='' PRETTY_NAME=''
         # shellcheck disable=SC1090
         source "$ZYGONE_OS_RELEASE"
         ZG_SYSTEM_ID="${ID,,}"
+        ZG_SYSTEM_CODENAME="${VERSION_CODENAME,,}"
         if [[ "$ZG_SYSTEM_ID" == armada* ]]; then
             ZG_SYSTEM_ID='fedora'
             ZG_SYSTEM_VERSION="${VERSION_ID%%[!0-9]*}"
@@ -630,8 +633,13 @@ zg_validate_switch_support() {
         debian:13*|ubuntu:26.04*|fedora:4[3-9]*|arch:*|archarm:*|archlinux:*)
             distro_ok=true
             ;;
-        debian:|debian:14*)
+        debian:14*)
             [[ "$target" == zygone-wayland ]] && distro_ok=true
+            ;;
+        debian:)
+            if [[ "$target" == zygone-wayland && ( "$ZG_SYSTEM_CODENAME" == forky || "$ZG_SYSTEM_CODENAME" == testing ) ]]; then
+                distro_ok=true
+            fi
             ;;
     esac
     if [[ "$distro_ok" != true ]]; then

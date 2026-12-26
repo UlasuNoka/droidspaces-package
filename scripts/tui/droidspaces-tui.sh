@@ -50,6 +50,7 @@ UI_LANG="en"
 DOWNLOAD_SOURCE=""
 SYSTEM_ID="unknown"
 SYSTEM_VERSION=""
+SYSTEM_CODENAME=""
 SYSTEM_LABEL="Unknown Linux"
 ARCHITECTURE="unknown"
 CACHE_ACTION=""
@@ -239,10 +240,11 @@ init_colors() {
 
 detect_system() {
     if [[ -r /etc/os-release ]]; then
-        local ID="" VERSION_ID="" PRETTY_NAME=""
+        local ID="" VERSION_ID="" VERSION_CODENAME="" PRETTY_NAME=""
         # shellcheck disable=SC1091
         source /etc/os-release
         SYSTEM_ID="${ID,,}"
+        SYSTEM_CODENAME="${VERSION_CODENAME,,}"
         # ArmadaOS (ID=armada*, Fedora based) counts as Fedora. Its ID/VERSION_ID
         # may carry a build suffix, so keep the leading digits only and fall back
         # to 44 when the value is not a plain release number.
@@ -867,9 +869,16 @@ is_arm64() {
     esac
 }
 
+is_debian_testing() {
+    [[ "$SYSTEM_ID" == debian ]] || return 1
+    [[ "$SYSTEM_VERSION" == 14* ]] && return 0
+    [[ -z "$SYSTEM_VERSION" && ( "$SYSTEM_CODENAME" == forky || "$SYSTEM_CODENAME" == testing ) ]]
+}
+
 supports_common_packages() {
+    is_debian_testing && return 0
     case "$SYSTEM_ID:$SYSTEM_VERSION" in
-        arch:*|archarm:*|archlinux:*|debian:|debian:12*|debian:13*|debian:14*|ubuntu:24.04*|ubuntu:25.10*|ubuntu:26.04*|fedora:43*|fedora:44*|fedora:45*)
+        arch:*|archarm:*|archlinux:*|debian:12*|debian:13*|ubuntu:24.04*|ubuntu:25.10*|ubuntu:26.04*|fedora:43*|fedora:44*|fedora:45*)
             return 0
             ;;
         *) return 1 ;;
@@ -1259,14 +1268,16 @@ component_release_parts() {
                 arch:*|archarm:*|archlinux:*) suffix="_archlinux_arm64.tar" ;;
                 debian:12*) suffix="_debian_bookworm_arm64.tar.gz" ;;
                 debian:13*) suffix="_debian_trixie_arm64.tar.gz" ;;
-                debian:|debian:14*) suffix="_debian_testing_arm64.tar.gz" ;;
                 ubuntu:24.04*) suffix="_ubuntu_noble_arm64.tar.gz" ;;
                 ubuntu:25.10*) suffix="_ubuntu_questing_arm64.tar.gz" ;;
                 ubuntu:26.04*) suffix="_ubuntu_resolute_arm64.tar.gz" ;;
                 fedora:43*) suffix="_fedora_43_arm64.tar.gz" ;;
                 fedora:44*) suffix="_fedora_44_arm64.tar.gz" ;;
                 fedora:45*) suffix="_fedora_45_arm64.tar.gz" ;;
-                *) return 1 ;;
+                *)
+                    is_debian_testing || return 1
+                    suffix="_debian_testing_arm64.tar.gz"
+                    ;;
             esac
             ;;
         hangover)
@@ -1472,6 +1483,24 @@ parse_component_manifest_version() {
                 ;;
         esac
     done < <(component_manifest_asset_names "$manifest")
+    if ((count == 0)) && [[ "$component" == mesa ]] && is_debian_testing; then
+        version="$(awk -F '=' '
+            $1 == "source_tag" {
+                val = $0
+                sub(/^[^=]*=/, "", val)
+                print val
+                found += 1
+            }
+            END { exit !(found == 1) }
+        ' "$manifest" 2>/dev/null || true)"
+        if [[ "$version" == mesa-* ]]; then
+            version="${version#mesa-}"
+            if valid_component_version "$version"; then
+                printf '%s' "$version"
+                return 0
+            fi
+        fi
+    fi
     ((count == 1)) || return 1
     printf '%s' "$selected"
 }
